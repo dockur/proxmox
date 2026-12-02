@@ -5,6 +5,7 @@ set -Eeuo pipefail
 : "${DEBUG:="N"}"            # Enable debugging
 : "${PASSWORD:="root"}"      # Default password
 : "${PASSWORD_HASH:=""}"     # Default password hash
+: "${SSH:="N"}"              # Enable SSH server
 : "${REQUIRE_KVM:="Y"}"      # Require /dev/kvm by default
 : "${REQUIRE_FUSE:="Y"}"     # Require /dev/fuse by default
 : "${SHM_SIZE:="1G"}"        # Remount /dev/shm to this size
@@ -74,6 +75,16 @@ require_file() {
   }
 
   return 0
+}
+
+is_public_key_file() {
+
+  local file="$1"
+
+  [ -f "$file" ] && [ -s "$file" ] || return 1
+  grep -q 'PRIVATE KEY' "$file" && return 1
+  grep -Eq '(^|[[:space:]])(ssh-(rsa|ed25519|dss)(-[^[:space:]]+)?|ecdsa-sha2-[^[:space:]]+|sk-(ssh|ecdsa)-[^[:space:]]+)[[:space:]]' "$file" || return 1
+  ssh-keygen -l -f "$file" > /dev/null 2>&1
 }
 
 continue_or_exit() {
@@ -313,6 +324,192 @@ prepare_directory() {
   return 0
 }
 
+setup_ssh() {
+
+  local key=""
+  local source=""
+
+  # Key files are bind-mounted read-only here; keep the directory root-only.
+  prepare_directory "/run/ssh-imports" "root:root" "0700"
+
+  # Keep SSH disabled until its configuration is complete.
+  ln -sf /dev/null /etc/systemd/system/ssh.service
+  ln -sf /dev/null /etc/systemd/system/ssh.socket
+  rm -f \
+    /etc/systemd/system/multi-user.target.wants/ssh.service \
+    /etc/systemd/system/sockets.target.wants/ssh.socket
+
+  if disabled "$SSH"; then
+    return 0
+  fi
+
+  require_cmd ssh-keygen
+  require_cmd sshd
+
+  if is_public_key_file /run/ssh-imports/authorized_keys.in; then
+    source=/run/ssh-imports/authorized_keys.in
+  elif [ -f /run/ssh-imports/authorized_keys.in ] && [ -s /run/ssh-imports/authorized_keys.in ]; then
+    error "Invalid SSH authorized key (expected a public key)."
+    return 1
+  elif is_public_key_file /run/ssh-imports/id_ed25519.pub.in; then
+    source=/run/ssh-imports/id_ed25519.pub.in
+  elif [ -f /run/ssh-imports/id_ed25519.pub.in ] && [ -s /run/ssh-imports/id_ed25519.pub.in ]; then
+    error "Invalid SSH public key (expected a public key)."
+    return 1
+  elif [ -f /run/ssh-imports/id_ed25519.in ] && [ -s /run/ssh-imports/id_ed25519.in ]; then
+    if ! key=$(ssh-keygen -y -f /run/ssh-imports/id_ed25519.in -P "" 2>/dev/null); then
+      error "Failed to derive a public key from /run/ssh-imports/id_ed25519.in (is it passphrase-protected?)."
+      return 1
+    fi
+  else
+    error "No SSH authorized key found. Set SSH_AUTHORIZED_KEY, SSH_PUBKEY_PATH, or SSH_PRIVATE_KEY_PATH."
+    return 1
+  fi
+
+  if ! ssh-keygen -A > /dev/null 2>&1; then
+    error "Failed to generate the SSH host keys."
+    return 1
+  fi
+
+  prepare_directory "/root/.ssh" "root:root" "0700"
+
+  if [ -n "$source" ]; then
+    if ! cat "$source" > /root/.ssh/authorized_keys.staged; then
+      error "Failed to stage the SSH authorized key."
+      return 1
+    fi
+  elif ! printf '%s\n' "$key" > /root/.ssh/authorized_keys.staged; then
+    error "Failed to stage the SSH authorized key."
+    return 1
+  fi
+
+  if ! is_public_key_file /root/.ssh/authorized_keys.staged; then
+    error "Invalid SSH authorized key."
+    return 1
+  fi
+
+  if [ -f /run/ssh-imports/id_ed25519.in ] && [ -s /run/ssh-imports/id_ed25519.in ]; then
+    if ! cat /run/ssh-imports/id_ed25519.in > /root/.ssh/id_ed25519; then
+      error "Failed to install /root/.ssh/id_ed25519."
+      return 1
+    fi
+    chown root:root /root/.ssh/id_ed25519 || :
+    chmod 600 /root/.ssh/id_ed25519 || :
+  fi
+
+  if is_public_key_file /run/ssh-imports/id_ed25519.pub.in; then
+    if ! cat /run/ssh-imports/id_ed25519.pub.in > /root/.ssh/id_ed25519.pub; then
+      error "Failed to install /root/.ssh/id_ed25519.pub."
+      return 1
+    fi
+  elif [ -f /root/.ssh/id_ed25519 ]; then
+    if ! ssh-keygen -y -f /root/.ssh/id_ed25519 -P "" > /root/.ssh/id_ed25519.pub 2>/dev/null; then
+      rm -f /root/.ssh/id_ed25519.pub
+      warn "Could not derive /root/.ssh/id_ed25519.pub (the private key may be passphrase-protected); continuing without it."
+    fi
+  fi
+
+  if [ -f /root/.ssh/id_ed25519.pub ]; then
+    chown root:root /root/.ssh/id_ed25519.pub || :
+    chmod 644 /root/.ssh/id_ed25519.pub || :
+  fi
+
+  if ! cat > /usr/local/bin/install-authorized-keys <<'EOF'
+#!/bin/sh
+set -eu
+
+source=/root/.ssh/authorized_keys.staged
+cluster=/etc/pve/priv/authorized_keys
+link=/root/.ssh/authorized_keys
+
+if [ ! -s "$source" ]; then
+  exit 0
+fi
+
+# Proxmox only creates /etc/pve after pve-cluster has started.
+i=0
+while ! mountpoint -q /etc/pve; do
+  i=$((i + 1))
+  if [ "$i" -ge 120 ]; then
+    echo "Timed out waiting for /etc/pve." >&2
+    exit 1
+  fi
+  sleep 1
+done
+
+if [ ! -d /etc/pve/priv ]; then
+  mkdir -m 700 /etc/pve/priv
+fi
+
+tmp=$(mktemp)
+trap 'rm -f "$tmp"' EXIT
+
+# Preserve existing keys, including keys from other cluster nodes.
+if [ -f "$cluster" ]; then
+  cat "$cluster" >> "$tmp" || :
+fi
+cat "$source" >> "$tmp"
+sort -u "$tmp" -o "$tmp"
+
+# PVE creates this symlink later (from pveproxy); create it now so the key is
+# written to the shared PVE file instead of a temporary regular file.
+if [ ! -L "$link" ]; then
+  rm -f "$link"
+  ln -s "$cluster" "$link"
+fi
+
+# Do not block sshd when pmxcfs is read-only (for example, without quorum).
+if [ ! -f "$cluster" ] || ! cmp -s "$tmp" "$cluster"; then
+  if ! cat "$tmp" > "$cluster"; then
+    echo "Could not update $cluster; keeping the existing file." >&2
+  fi
+fi
+EOF
+  then
+    error "Failed to write /usr/local/bin/install-authorized-keys."
+    return 1
+  fi
+
+  chmod 755 /usr/local/bin/install-authorized-keys || :
+
+  prepare_directory "/etc/systemd/system/ssh.service.d" "root:root" "0755"
+
+  if ! cat > /etc/systemd/system/ssh.service.d/10-authorized-keys.conf <<'EOF'
+[Unit]
+After=pve-cluster.service
+
+[Service]
+ExecStartPre=/usr/local/bin/install-authorized-keys
+EOF
+  then
+    error "Failed to write the SSH authorized key service."
+    return 1
+  fi
+
+  prepare_directory "/etc/ssh/sshd_config.d" "root:root" "0755"
+
+  if ! cat > /etc/ssh/sshd_config.d/00-proxmox-docker.conf <<EOF
+PermitRootLogin prohibit-password
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+PermitEmptyPasswords no
+PubkeyAuthentication yes
+EOF
+  then
+    error "Failed to write the SSH server configuration."
+    return 1
+  fi
+
+  # Use the regular service instead of the socket unit, and enable it.
+  rm -f /etc/systemd/system/ssh.service
+
+  prepare_directory "/etc/systemd/system/multi-user.target.wants" "root:root" "0755"
+  ln -sf /lib/systemd/system/ssh.service /etc/systemd/system/multi-user.target.wants/ssh.service
+
+  info "SSH server enabled."
+  return 0
+}
+
 cleanup_stale_runtime_files() {
 
   rm -f \
@@ -394,6 +591,11 @@ prepare_directory "/run/lock/lxc" "root:root" "0755"
 
 # Remove stale runtime files from unclean container stops.
 cleanup_stale_runtime_files
+
+# Configure SSH access when enabled.
+if ! setup_ssh; then
+  warn "SSH remains disabled."
+fi
 
 echo "Booting Proxmox VE..."
 exec "$@"

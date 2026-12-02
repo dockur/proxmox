@@ -5,11 +5,31 @@ services:
     container_name: proxmox
     environment:
       PASSWORD: "root"
+      SSH: "${SSH:-N}"
     ports:
       - 8006:8006
+      - "${SSH_PORT:-2222}:22"
     volumes:
       - ./data:/var/lib/vz
       - ./config:/var/lib/pve-cluster
+      - type: bind
+        source: "${SSH_AUTHORIZED_KEY:-/dev/null}"
+        target: /run/ssh-imports/authorized_keys.in
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: "${SSH_PRIVATE_KEY_PATH:-/dev/null}"
+        target: /run/ssh-imports/id_ed25519.in
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: "${SSH_PUBKEY_PATH:-/dev/null}"
+        target: /run/ssh-imports/id_ed25519.pub.in
+        read_only: true
+        bind:
+          create_host_path: false
     restart: always
     privileged: true
     stop_grace_period: 2m
