@@ -216,6 +216,23 @@ IUD
   # Store version number
   echo "$VERSION_ARG" > /etc/version
 
+  # Remove build-time SSH host keys and keep sshd disabled by default.
+  rm -f /etc/ssh/ssh_host_*
+  rm -f /etc/systemd/system/multi-user.target.wants/ssh.service
+  rm -f /etc/systemd/system/sockets.target.wants/ssh.socket
+  ln -sf /dev/null /etc/systemd/system/ssh.service
+  ln -sf /dev/null /etc/systemd/system/ssh.socket
+
+  # Keep SSH key-only even if the entrypoint is bypassed.
+  mkdir -p /etc/ssh/sshd_config.d
+  printf '%s\n' \
+    'PermitRootLogin prohibit-password' \
+    'PasswordAuthentication no' \
+    'KbdInteractiveAuthentication no' \
+    'PermitEmptyPasswords no' \
+    'PubkeyAuthentication yes' \
+    > /etc/ssh/sshd_config.d/00-proxmox-docker.conf
+
   # Remove stub
   rm /usr/local/sbin/systemctl
 
@@ -228,7 +245,7 @@ COPY --chmod=755 ./src /usr/local/bin/
 
 ENV PASSWORD="root"
 
-EXPOSE 8006
+EXPOSE 8006 22
 
 VOLUME /var/lib/vz
 VOLUME /var/lib/pve-cluster

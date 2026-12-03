@@ -35,11 +35,31 @@ services:
     container_name: proxmox
     environment:
       PASSWORD: "root"
+      SSH: "${SSH:-N}"
     ports:
       - 8006:8006
+      - "${SSH_PORT:-2222}:22"
     volumes:
       - ./data:/var/lib/vz
       - ./config:/var/lib/pve-cluster
+      - type: bind
+        source: "${SSH_AUTHORIZED_KEY:-/dev/null}"
+        target: /run/ssh-imports/authorized_keys.in
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: "${SSH_PRIVATE_KEY_PATH:-/dev/null}"
+        target: /run/ssh-imports/id_ed25519.in
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: "${SSH_PUBKEY_PATH:-/dev/null}"
+        target: /run/ssh-imports/id_ed25519.pub.in
+        read_only: true
+        bind:
+          create_host_path: false
     restart: always
     privileged: true
     stop_grace_period: 2m
@@ -50,6 +70,10 @@ services:
 ```bash
 docker run -it --rm --name proxmox --hostname pve --privileged -e "PASSWORD=root" -p 8006:8006 -v "${PWD:-.}/data:/var/lib/vz" -v "${PWD:-.}/config:/var/lib/pve-cluster" --stop-timeout 120 docker.io/dockurr/proxmox
 ```
+
+> [!TIP]
+> To enable SSH with the CLI, add `-e SSH=Y -p 2222:22` and mount your public key, for example:
+> `-v "$HOME/.ssh/id_ed25519.pub:/run/ssh-imports/authorized_keys.in:ro"`.
 
 ##### GitHub Codespaces:
 
@@ -104,6 +128,51 @@ docker run -it --rm --name proxmox --hostname pve --privileged -e "PASSWORD=root
   ```
 
   Replace the example path `./config` with the desired storage folder or named volume.
+
+### How do I enable SSH access?
+
+  Minimal — authorized key only:
+
+  ```ini
+  SSH=Y
+  SSH_AUTHORIZED_KEY=$HOME/.ssh/id_ed25519.pub
+  ```
+
+  Full — authorized key plus the Ansible key pair:
+
+  ```ini
+  SSH=Y
+  SSH_AUTHORIZED_KEY=$HOME/.ssh/id_ed25519.pub
+  SSH_PRIVATE_KEY_PATH=$HOME/.ssh/id_ed25519
+  SSH_PUBKEY_PATH=$HOME/.ssh/id_ed25519.pub
+  ```
+
+  Then start:
+
+  ```bash
+  docker compose up -d
+  ```
+
+  Compose reads `.env` automatically. The compose snippet above already includes the SSH mounts; if you copied an older snippet, add them from `compose.yml`.
+
+  - `SSH_PORT` changes only the published host port (default `2222`); `sshd` listens on `22` inside the container.
+  - `SSH_AUTHORIZED_KEY` is the host path to the file `sshd` trusts. It can be a single `.pub` key or an `authorized_keys` file with multiple keys.
+  - `SSH_PRIVATE_KEY_PATH` and `SSH_PUBKEY_PATH` are the client key pair installed at `/root/.ssh/id_ed25519` and `/root/.ssh/id_ed25519.pub` for Ansible inside the container. They are independent from `SSH_AUTHORIZED_KEY`.
+  - If `SSH_AUTHORIZED_KEY` is not set, `SSH_PUBKEY_PATH` is used; if that is also missing, the public key is derived from `SSH_PRIVATE_KEY_PATH`. Set `SSH_PUBKEY_PATH` when the private key is passphrase-protected.
+  - `sshd` uses the Proxmox default `/root/.ssh/authorized_keys`, which links to `/etc/pve/priv/authorized_keys`.
+  - Only these files are mounted, read-only, under `/run/ssh-imports` (`0700 root:root`). They are copied to root-owned files in `/root/.ssh`; the mounted sources are never modified.
+  - `~/.ssh` is not exposed and the client's `known_hosts` stays writable.
+  - SSH is key-only; password authentication is disabled.
+  - `SSH=N` (default) keeps `sshd` disabled. Proxmox features that use SSH, such as clustering, require `SSH=Y`.
+  - SSH host keys are generated on first start. Recreating the container changes them, so update `known_hosts` or persist `/etc/ssh` if you need stable keys.
+
+  Ansible:
+
+  ```ini
+  pve ansible_host=127.0.0.1 ansible_port=2222 ansible_user=root ansible_ssh_private_key_file=~/.ssh/id_ed25519
+  ```
+
+  Inside the container, with the full configuration, use `ansible_ssh_private_key_file=/root/.ssh/id_ed25519`.
 
 ### Are there containers available for other Proxmox products?
 
