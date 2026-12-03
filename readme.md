@@ -38,7 +38,7 @@ services:
       SSH_ENABLE: "${SSH_ENABLE:-N}"
     ports:
       - 8006:8006
-      - "${PVE_SSH_PORT:-2222}:22"
+      - "${SSH_PORT:-2222}:22"
     volumes:
       - ./data:/var/lib/vz
       - ./config:/var/lib/pve-cluster
@@ -134,7 +134,7 @@ docker run -it --rm --name proxmox --hostname pve --privileged -e "PASSWORD=root
 
   Compose reads `.env` automatically. The compose snippet above already includes the SSH mount; if you copied an older snippet, add it from `compose.yml`.
 
-  - `PVE_SSH_PORT` changes only the published host port (default `2222`); `sshd` listens on `22` inside the container.
+  - `SSH_PORT` changes only the published host port (default `2222`); `sshd` listens on `22` inside the container.
   - `SSH_AUTHORIZED_KEY` is the host path to the public key or `authorized_keys` file `sshd` trusts.
   - `sshd` uses the Proxmox default `/root/.ssh/authorized_keys`, which links to `/etc/pve/priv/authorized_keys`.
   - The key is mounted read-only under `/run/ssh-imports` (`0700 root:root`) and copied to `/root/.ssh`; the mounted source is never modified.
