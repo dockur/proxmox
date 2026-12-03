@@ -34,7 +34,7 @@ services:
     image: dockurr/proxmox
     container_name: proxmox
     environment:
-      PASSWORD: "root"
+      PASSWORD: "${PVE_PASSWORD:-root}"
       SSH: "${SSH:-N}"
     ports:
       - 8006:8006
@@ -68,7 +68,7 @@ services:
 ##### Docker CLI:
 
 ```bash
-docker run -it --rm --name proxmox --hostname pve --privileged -e "PASSWORD=root" -p 8006:8006 -v "${PWD:-.}/data:/var/lib/vz" -v "${PWD:-.}/config:/var/lib/pve-cluster" --stop-timeout 120 docker.io/dockurr/proxmox
+docker run -it --rm --name proxmox --hostname pve --privileged -e "PASSWORD=${PVE_PASSWORD:-root}" -p 8006:8006 -v "${PWD:-.}/data:/var/lib/vz" -v "${PWD:-.}/config:/var/lib/pve-cluster" --stop-timeout 120 docker.io/dockurr/proxmox
 ```
 
 > [!TIP]
@@ -103,7 +103,7 @@ docker run -it --rm --name proxmox --hostname pve --privileged -e "PASSWORD=root
   
   - Start the container and connect to [port 8006](http://127.0.0.1:8006/) using your web browser.
 
-  - Login using the username `root` and the password you specified in the `PASSWORD` environment variable.
+  - Login using the username `root` and the password you set in `PVE_PASSWORD` (defaults to `root`).
   
   Enjoy your time with your brand new Proxmox VE installation, and don't forget to star this repo!
 

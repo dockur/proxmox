@@ -4,7 +4,7 @@ services:
     image: dockurr/proxmox
     container_name: proxmox
     environment:
-      PASSWORD: "root"
+      PASSWORD: "${PVE_PASSWORD:-root}"
       SSH: "${SSH:-N}"
     ports:
       - 8006:8006
