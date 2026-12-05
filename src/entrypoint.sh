@@ -563,6 +563,9 @@ check_fuse
 check_kvm
 check_kernel_features
 
+# Create loop device nodes required by LXC containers on directory storage.
+/usr/local/bin/loop-devices.sh
+
 # Set shm size to prevent cluster joining issues.
 remount_shm
 
